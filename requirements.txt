@@ -1,0 +1,25 @@
+# ---------- UI ----------
+streamlit>=1.40.0
+python-dotenv>=1.0.0
+
+# ---------- Audio / video ingestion ----------
+yt-dlp>=2024.12.0          # download audio from YouTube URLs
+imageio-ffmpeg>=0.5.0       # bundled ffmpeg binary for audio/video conversion & chunking
+
+# ---------- LLM orchestration ----------
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-community>=0.3.0
+langchain-text-splitters>=0.3.0
+langchain-groq>=0.2.0      # Groq free API
+langchain-mistralai>=0.2.0 # Mistral free API
+
+# ---------- RAG: vector store + embeddings ----------
+chromadb>=0.5.0
+langchain-chroma>=0.1.4
+langchain-huggingface>=0.1.0
+sentence-transformers>=3.0.0   # e.g. all-MiniLM-L6-v2 or multilingual-e5-small
+torch>=2.2.0
+
+# ---------- Export (PDF / TXT / MD) ----------
+fpdf2>=2.8.0               # PDF generation (TXT and MD need no extra library)
