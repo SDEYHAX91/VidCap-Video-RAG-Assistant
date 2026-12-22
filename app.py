@@ -1,18 +1,25 @@
 import streamlit as st
 import time
+import uuid
+from datetime import datetime
+import base64
+import html
+import re
+from pathlib import Path
 from dotenv import load_dotenv
 from utils.audio_process import process_input
 from core.transcriber import transcribe_all
 from core.summarizer import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import build_rag_chain, ask_question
+from core.turso_store import initialize_database, list_sessions, save_session, delete_session as delete_turso_session, clear_sessions as clear_turso_sessions
 
 load_dotenv()
 
 # ─── Page Config ────────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="AI Video Assistant",
-    page_icon="🎬",
+    page_title="VidCap - Video RAG Assistant",
+    page_icon="assets/logo.png",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -301,6 +308,48 @@ label { color: var(--text-muted) !important; font-size: 0.8rem !important; }
 ::-webkit-scrollbar-track { background: var(--bg); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+/* ── Mockup layout ── */
+header[data-testid="stHeader"] { background: transparent !important; }
+[data-testid="stMainBlockContainer"] { max-width: 1400px; padding-top: 5rem; }
+[data-testid="stSidebar"] { background: #07070d !important; }
+[data-testid="stSidebarUserContent"] { padding: 0 1rem 1rem; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] { min-height: calc(100vh - 5rem); }
+.logo { padding: 0 0 1.25rem; border-bottom: 1px solid var(--border); }
+.logo img { width: 92px; display: block; }
+.side-head { color: #2dd4a0 !important; font-size: .75rem; font-weight: 700; letter-spacing: .2em; margin: 1.5rem 0 .25rem; }
+[data-testid="stSidebar"] .stButton > button {
+    background: #141922 !important; border: 1px solid #262c38 !important; border-radius: 10px !important;
+    text-transform: none !important; letter-spacing: normal !important; box-shadow: none !important; }
+[data-testid="stSidebar"] .stButton > button:hover { border-color: #2dd4a0 !important; }
+.st-key-new_session button { background: transparent !important; border-color: #2dd4a0 !important; }
+.st-key-new_session button * { color: #2dd4a0 !important; }
+[class*="st-key-hist_"] button { padding: .5rem .75rem !important; }
+[class*="st-key-hist_"] button > div, [class*="st-key-hist_"] button span,
+[class*="st-key-hist_"] button [data-testid="stMarkdownContainer"] {
+    justify-content: flex-start; text-align: left; min-width: 0; width: 100%; }
+[class*="st-key-hist_"] button p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; font-size: .8rem; }
+[class*="st-key-hist_"] button p + p { color: var(--text-muted) !important; font-family: 'JetBrains Mono', monospace; font-size: .68rem; font-weight: 400; }
+[data-testid="stSidebar"] [class*="st-key-del_"] button, [data-testid="stSidebar"] .st-key-clear_history button {
+    background: transparent !important; border: 0 !important; padding: .25rem .4rem !important; }
+[class*="st-key-del_"] button *, .st-key-clear_history button *, .st-key-logout button * { color: var(--text-muted) !important; }
+div:has(> .st-key-account), .st-key-account { margin-top: auto; }
+.st-key-account { border-top: 1px solid var(--border); }
+.user-card { display: flex; flex-direction: column; gap: .25rem; background: #141922; border: 1px solid #262c38;
+    border-radius: 10px; padding: .75rem; font-size: .85rem; overflow-wrap: anywhere; }
+.user-card span { color: var(--text-muted) !important; font-size: .7rem; }
+.center { text-align: center; }
+.hero-title.center { background-image: linear-gradient(180deg, #fff 0%, var(--accent-glow) 100%); }
+.st-key-input_card { max-width: 660px; margin: 2rem auto 0; background: #0c0c14;
+    border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; }
+.st-key-input_card button { background: #7c3aed !important; }
+[data-testid="stSidebar"]:not([aria-expanded="false"]) { width: 260px !important; min-width: 260px !important; max-width: 260px !important; }
+.st-key-input_card button { border: 0 !important; color: #fff !important; padding: .5rem !important; white-space: nowrap; }
+.st-key-input_card input, .st-key-input_card [data-testid="stSelectbox"] * { color: var(--text) !important; }
+.st-key-input_card input::placeholder { color: var(--text-muted) !important; }
+.step-time { margin-left: auto; color: var(--text-muted); }
+[class*="st-key-section_"] { background: var(--surface); font-size: 0.85rem; }
+[class*="st-key-section_"] li, [class*="st-key-section_"] p { font-size: 0.85rem; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -311,6 +360,8 @@ for key, default in {
     "processing": False,
     "pipeline_done": False,
     "pipeline_steps": {},
+    "step_times": {},
+    "history": [],
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
@@ -332,15 +383,40 @@ def step_status(steps: dict, key: str) -> str:
     if s == "error":   return "dot-error"
     return "dot-pending"
 
+def format_time(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, secs = divmod(round(seconds), 60)
+    return f"{minutes}m {secs}s"
+
+EMPTY_MESSAGES = {
+    "key_decisions":  "No Key Decisions",
+    "action_items":   "No Action Items",
+    "open_questions": "No Open Questions",
+}
+
+def is_empty_section(text) -> bool:
+    """True if the model returned nothing, or only a 'none found' sentence."""
+    cleaned = re.sub(r"[*_#`\"']", "", str(text or "")).strip().lower()
+    cleaned = re.sub(r"^(\d+[.)]|-)\s*", "", cleaned).rstrip(". ")
+    return not cleaned or bool(re.fullmatch(
+        r"none( found| identified)?|no (key |open |unresolved )?(action items?|decisions?|questions?)"
+        r"( (were |was )?(found|identified|made))?",
+        cleaned,
+    ))
+
 def render_step_bar(label: str, key: str, icon: str):
     css = step_status(st.session_state.pipeline_steps, key)
+    seconds = st.session_state.step_times.get(key)
+    elapsed = format_time(seconds) if seconds is not None else ""
     st.markdown(f"""
     <div class="status-bar">
         <div class="status-dot {css}"></div>
         <span>{icon} {label}</span>
+        <span class="step-time">{elapsed}</span>
     </div>""", unsafe_allow_html=True)
 
-def render_sidebar_status(placeholder):
+def render_status(placeholder):
     steps = st.session_state.pipeline_steps
     if not steps:
         placeholder.empty()
@@ -357,26 +433,91 @@ def render_sidebar_status(placeholder):
         st.markdown(badge, unsafe_allow_html=True)
         for step, icon, label in PIPELINE_STEPS:
             render_step_bar(label, step, icon)
+        if st.session_state.step_times:
+            total = sum(st.session_state.step_times.values())
+            st.caption(f"⏱️ Total time: {format_time(total)}")
 
 # ─── Sidebar ────────────────────────────────────────────────────────────────────
+USER_NAME, USER_EMAIL = "Sourjyabrata Dey", "sourjya.dey2004@gmail.com"  # hardcoded: no login system yet
+try:
+    initialize_database()
+    if not st.session_state.get("history_loaded"):
+        st.session_state.history = list_sessions(USER_EMAIL)
+        st.session_state.history_loaded = True
+except Exception as exc:
+    st.error(f"Could not connect to Turso: {exc}")
+LOGO_B64 = base64.b64encode((Path(__file__).parent / "assets" / "logo.png").read_bytes()).decode()
+
+def reset_view(result=None):
+    st.session_state.result = result
+    st.session_state.chat_history = []
+    st.session_state.pipeline_steps = {}
+    st.session_state.step_times = {}
+    st.session_state.pipeline_done = False
+    st.session_state.pop("question", None)
+
+def new_session():
+    reset_view()
+    st.session_state.pop("source", None)
+
+def delete_session(session_id):
+    current = st.session_state.result
+    st.session_state.history = [h for h in st.session_state.history if h["id"] != session_id]
+    try:
+        delete_turso_session(USER_EMAIL, session_id)
+    except Exception as exc:
+        st.error(f"Could not delete the session from Turso: {exc}")
+    if current and current["id"] == session_id:
+        reset_view()
+
+def clear_history():
+    st.session_state.history = []
+    try:
+        clear_turso_sessions(USER_EMAIL)
+    except Exception as exc:
+        st.error(f"Could not clear Turso history: {exc}")
+    reset_view()
+
+def log_out():
+    st.session_state.clear()
+
 with st.sidebar:
-    st.markdown('<div class="hero-title" style="font-size:1.6rem">🎬 AI<br>Video</div>', unsafe_allow_html=True)
-    st.markdown('<div class="hero-sub">Meeting Intelligence</div>', unsafe_allow_html=True)
-    st.markdown("---")
+    st.markdown(f'<div class="logo"><img src="data:image/png;base64,{LOGO_B64}" alt="VidCap - Video RAG Assistant logo"></div>', unsafe_allow_html=True)
+    st.button("New session", key="new_session", icon=":material/add:", on_click=new_session, use_container_width=True)
 
-    st.markdown('<span class="badge badge-purple">Input</span>', unsafe_allow_html=True)
-    source = st.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch?v=... or /path/to/file.mp4")
+    st.markdown('<div class="side-head">HISTORY</div>', unsafe_allow_html=True)
+    if not st.session_state.history:
+        st.caption("No sessions yet")
 
-    language = st.selectbox("Language", ["english", "hinglish"], index=0)
+    for h in st.session_state.history:
+        open_col, delete_col = st.columns([5, 1], vertical_alignment="center")
+        title = re.sub(r"[*_`\[\]#:$~\\]", "", h["title"]).strip() or "Untitled"
+        meta = f"{h['created']:%d %b, %H:%M} · {len(h['transcript'].split()):,} words"
+        open_col.button(f"**{title}**\n\n{meta}", key=f"hist_{h['id']}", help=title,
+                        on_click=reset_view, args=(h,), use_container_width=True)
+        delete_col.button("✕", key=f"del_{h['id']}", help="Delete session",
+                          on_click=delete_session, args=(h["id"],))
 
-    run_btn = st.button("⚡  Analyse", use_container_width=True)
+    if st.session_state.history:
+        st.button("Clear all history", key="clear_history", on_click=clear_history)
 
-    sidebar_status_placeholder = st.empty()
-    render_sidebar_status(sidebar_status_placeholder)
+    with st.container(key="account"):
+        st.markdown(f'<div class="side-head">ACCOUNT</div><div class="user-card"><b>{USER_NAME}</b><span>{USER_EMAIL}</span></div>', unsafe_allow_html=True)
+        st.button("Log out", key="logout", icon=":material/logout:", on_click=log_out, use_container_width=True)
 
 # ─── Main Area ──────────────────────────────────────────────────────────────────
-st.markdown('<div class="hero-title">AI Video Assistant</div>', unsafe_allow_html=True)
-st.markdown('<div class="hero-sub">Transcribe · Summarise · Chat with your meetings</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-title center">VidCap - Video RAG Assistant</div>', unsafe_allow_html=True)
+st.markdown('<div class="hero-sub center">Transcribe · Summarise · Chat with your meetings</div>', unsafe_allow_html=True)
+
+with st.container(key="input_card"):
+    st.markdown('<div class="center"><span class="badge badge-purple">Input</span></div>', unsafe_allow_html=True)
+    in_url, in_lang, in_btn = st.columns([3.2, 1.2, 1], vertical_alignment="bottom")
+    source = in_url.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
+    language = in_lang.selectbox("Language", ["english", "hinglish"])
+    run_btn = in_btn.button("⚡ Analyse", type="primary", use_container_width=True)
+
+status_placeholder = st.empty()
+render_status(status_placeholder)
 st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
@@ -390,17 +531,24 @@ if run_btn:
         st.session_state.chat_history = []
         st.session_state.pipeline_steps = {k: "pending" for k, _, _ in PIPELINE_STEPS}
 
+        st.session_state.step_times = {}
+
         progress_placeholder = st.empty()
+        step_starts = {}
 
         def update_step(key, state):
+            if state == "active":
+                step_starts[key] = time.perf_counter()
+            else:
+                st.session_state.step_times[key] = time.perf_counter() - step_starts[key]
             st.session_state.pipeline_steps[key] = state
-            render_sidebar_status(sidebar_status_placeholder)
+            render_status(status_placeholder)
 
-        render_sidebar_status(sidebar_status_placeholder)
+        render_status(status_placeholder)
 
         try:
             with progress_placeholder.container():
-                st.info("⚙️ Pipeline running — see sidebar for live status…")
+                st.info("⚙️ Pipeline running — live status is shown above. This process can take few to several minutes. Please be patient.")
 
             update_step("audio", "active")
             chunks = process_input(source)
@@ -429,6 +577,8 @@ if run_btn:
             update_step("rag", "done")
 
             st.session_state.result = {
+                "id": uuid.uuid4().hex,
+                "created": datetime.now(),
                 "title": title,
                 "transcript": transcript,
                 "summary": summary,
@@ -437,9 +587,11 @@ if run_btn:
                 "open_questions": questions,
                 "rag_chain": rag_chain,
             }
+            st.session_state.history.insert(0, st.session_state.result)
+            save_session(USER_EMAIL, st.session_state.result)
             st.session_state.pipeline_done = True
             st.session_state.processing = False
-            render_sidebar_status(sidebar_status_placeholder)
+            render_status(status_placeholder)
             progress_placeholder.success("✅ Analysis complete!")
             time.sleep(0.5)
             progress_placeholder.empty()
@@ -449,120 +601,101 @@ if run_btn:
             st.session_state.processing = False
             for k, _, _ in PIPELINE_STEPS:
                 if st.session_state.pipeline_steps.get(k) == "active":
-                    st.session_state.pipeline_steps[k] = "error"
-            render_sidebar_status(sidebar_status_placeholder)
+                    update_step(k, "error")
+            render_status(status_placeholder)
             progress_placeholder.error(f"❌ Error: {e}")
 
 # ── Results ──────────────────────────────────────────────────────────────────────
 if st.session_state.result:
     r = st.session_state.result
+    if r.get("rag_chain") is None:
+        with st.spinner("Restoring transcript search…"):
+            r["rag_chain"] = build_rag_chain(r["transcript"])
 
     # Title banner
     st.markdown(f"""
     <div class="card">
         <div class="card-title">📌 Session Title</div>
         <div style="font-family:'Syne',sans-serif;font-size:1.4rem;font-weight:700;color:var(--text)">
-            {r['title']}
+            {html.escape(str(r['title']))}
         </div>
     </div>""", unsafe_allow_html=True)
 
-    # Top row: summary + transcript
-    col1, col2 = st.columns([3, 2], gap="medium")
-
-    with col1:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">📋 Summary</div>
-            <div class="card-content">{r['summary']}</div>
-        </div>""", unsafe_allow_html=True)
-
-    with col2:
-        with st.expander("📝 Full Transcript", expanded=False):
-            st.markdown(f'<div class="transcript-box">{r["transcript"]}</div>', unsafe_allow_html=True)
-
-    # Second row: action items | decisions | questions
-    c1, c2, c3 = st.columns(3, gap="medium")
-
-    with c1:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">✅ Action Items</div>
-            <div class="card-content">{r['action_items']}</div>
-        </div>""", unsafe_allow_html=True)
-
-    with c2:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">🔑 Key Decisions</div>
-            <div class="card-content">{r['key_decisions']}</div>
-        </div>""", unsafe_allow_html=True)
-
-    with c3:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">❓ Open Questions</div>
-            <div class="card-content">{r['open_questions']}</div>
-        </div>""", unsafe_allow_html=True)
-
-    st.markdown("---")
+    # One tab per section, chat last
+    sections = [
+        ("summary",        "📋 Summary"),
+        ("key_decisions",  "🔑 Key Decisions"),
+        ("action_items",   "✅ Action Items"),
+        ("open_questions", "❓ Open Questions"),
+    ]
+    *section_tabs, chat_tab = st.tabs([label for _, label in sections] + ["💬 Chat with your Meeting"])
+    for tab, (key, _) in zip(section_tabs, sections):
+        with tab:
+            with st.container(border=True, key=f"section_{key}"):
+                if key in EMPTY_MESSAGES and is_empty_section(r[key]):
+                    st.info(EMPTY_MESSAGES[key])
+                else:
+                    st.markdown(str(r[key]))
 
     # ── RAG Chat ──────────────────────────────────────────────────────────────
-    st.markdown('<div style="font-family:\'Syne\',sans-serif;font-size:1.2rem;font-weight:700;margin-bottom:1rem">💬 Chat with your Meeting</div>', unsafe_allow_html=True)
+    with chat_tab:
+        # Chat history display
+        if st.session_state.chat_history:
+            chat_html = '<div class="chat-container">'
+            for msg in st.session_state.chat_history:
+                if msg["role"] == "user":
+                    chat_html += f"""
+                    <div class="chat-msg" style="align-items:flex-end">
+                        <span class="chat-label user-label">You</span>
+                        <div class="chat-bubble user-bubble">{html.escape(msg['content'])}</div>
+                    </div>"""
+                else:
+                    chat_html += f"""
+                    <div class="chat-msg" style="align-items:flex-start">
+                        <span class="chat-label bot-label">🤖 Assistant</span>
+                        <div class="chat-bubble bot-bubble">{html.escape(msg['content'])}</div>
+                    </div>"""
+            chat_html += '</div>'
+            st.markdown(chat_html, unsafe_allow_html=True)
+        else:
+            st.markdown("""
+            <div class="card" style="text-align:center;padding:2rem">
+                <div style="font-size:2rem;margin-bottom:0.5rem">💬</div>
+                <div style="color:var(--text-muted);font-size:0.85rem">Ask anything about your meeting transcript</div>
+            </div>""", unsafe_allow_html=True)
 
-    # Chat history display
-    if st.session_state.chat_history:
-        chat_html = '<div class="chat-container">'
-        for msg in st.session_state.chat_history:
-            if msg["role"] == "user":
-                chat_html += f"""
-                <div class="chat-msg" style="align-items:flex-end">
-                    <span class="chat-label user-label">You</span>
-                    <div class="chat-bubble user-bubble">{msg['content']}</div>
-                </div>"""
-            else:
-                chat_html += f"""
-                <div class="chat-msg" style="align-items:flex-start">
-                    <span class="chat-label bot-label">🤖 Assistant</span>
-                    <div class="chat-bubble bot-bubble">{msg['content']}</div>
-                </div>"""
-        chat_html += '</div>'
-        st.markdown(chat_html, unsafe_allow_html=True)
-    else:
-        st.markdown("""
-        <div class="card" style="text-align:center;padding:2rem">
-            <div style="font-size:2rem;margin-bottom:0.5rem">💬</div>
-            <div style="color:var(--text-muted);font-size:0.85rem">Ask anything about your meeting transcript</div>
-        </div>""", unsafe_allow_html=True)
+        # Chat input
+        chat_col1, chat_col2 = st.columns([5, 1], gap="small")
+        with chat_col1:
+            user_input = st.text_input("Your question", placeholder="What were the main decisions made?", label_visibility="collapsed", key="question")
+        with chat_col2:
+            send_btn = st.button("Send →", use_container_width=True)
 
-    # Chat input
-    chat_col1, chat_col2 = st.columns([5, 1], gap="small")
-    with chat_col1:
-        user_input = st.text_input("Your question", placeholder="What were the main decisions made?", label_visibility="collapsed")
-    with chat_col2:
-        send_btn = st.button("Send →", use_container_width=True)
-
-    if send_btn and user_input.strip():
-        with st.spinner("Thinking…"):
-            answer = ask_question(r["rag_chain"], user_input.strip())
-        st.session_state.chat_history.append({"role": "user",      "content": user_input.strip()})
-        st.session_state.chat_history.append({"role": "assistant", "content": answer})
-        st.rerun()
-
-    if st.session_state.chat_history:
-        if st.button("🗑️ Clear Chat", type="secondary"):
-            st.session_state.chat_history = []
+        if send_btn and user_input.strip():
+            with st.spinner("Thinking…"):
+                answer = ask_question(r["rag_chain"], user_input.strip())
+            st.session_state.chat_history.append({"role": "user",      "content": user_input.strip()})
+            st.session_state.chat_history.append({"role": "assistant", "content": answer})
             st.rerun()
+
+        if st.session_state.chat_history:
+            if st.button("🗑️ Clear Chat", type="secondary"):
+                st.session_state.chat_history = []
+                st.rerun()
+
+    with st.expander("📝 Full Transcript", expanded=False):
+        st.markdown(f'<div class="transcript-box">{html.escape(str(r["transcript"]))}</div>', unsafe_allow_html=True)
 
 else:
     # Empty state
     st.markdown("""
-    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:5rem 2rem;text-align:center">
+    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2rem;text-align:center">
         <div style="font-size:4rem;margin-bottom:1rem">🎬</div>
         <div style="font-family:'Syne',sans-serif;font-size:1.5rem;font-weight:700;color:var(--text);margin-bottom:0.5rem">
             Ready to Analyse
         </div>
         <div style="color:var(--text-muted);font-size:0.85rem;max-width:380px;line-height:1.7">
-            Paste a YouTube URL or local file path in the sidebar, choose your language, and hit <strong>Analyse</strong> to get started.
+            Paste a YouTube URL or local file path above, choose your language, and hit <strong>Analyse</strong> to get started.
         </div>
         <div style="margin-top:2rem;display:flex;gap:1rem;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-purple">Transcription</span>
