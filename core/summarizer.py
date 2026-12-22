@@ -2,11 +2,22 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.runnables import RunnablePassthrough, RunnableLambda
-from core.llm import get_llm as _get_shared_llm, invoke_with_retry
+from dotenv import load_dotenv
+from langchain_cohere import ChatCohere
+from core.llm import get_llm as _get_groq_llm, invoke_with_retry
+import os
 
 
 def get_llm():
-    return _get_shared_llm(temperature=0.3)
+    load_dotenv()
+    api_key = os.getenv("COHERE_API_KEY")
+    if not api_key:
+        raise RuntimeError("COHERE_API_KEY is not set in environment / .env")
+    return ChatCohere(
+        model=os.getenv("COHERE_SUMMARY_MODEL", "command-a-plus-05-2026"),
+        cohere_api_key=api_key,
+        temperature=0.3,
+    )
 
 
 def split_transcript(transcript: str) -> list:
@@ -62,7 +73,7 @@ def generate_title(transcript: str) -> str:
     if not transcript or not transcript.strip():
         return "Untitled Meeting"
 
-    llm = get_llm()
+    llm = _get_groq_llm(temperature=0.3, model="openai/gpt-oss-120b")
     title_chain = (
         RunnablePassthrough()
         | RunnableLambda(lambda x: {"text": x})
