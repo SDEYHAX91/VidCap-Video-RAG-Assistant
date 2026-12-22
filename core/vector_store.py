@@ -1,11 +1,17 @@
-from langchain_chroma import Chroma 
-from langchain_community.embeddings import HuggingFaceEmbeddings
+from dotenv import load_dotenv
+from langchain_chroma import Chroma
+from langchain_cohere import CohereEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 
 CHROMA_DIR = "vector_db"
-COLLECTION_NAME = "meeting_transcript"
-EMBEDDINGS = HuggingFaceEmbeddings(model_name='all-MiniLM-L6-v2')
+COLLECTION_NAME = "meeting_transcript_minilm"
+load_dotenv()
+
+EMBEDDINGS = CohereEmbeddings(
+    model="embed-v5.0-fast"
+)
+
 
 def build_vector_store(transcript : str)->Chroma:
     print("Building vector Store")
