@@ -5,9 +5,11 @@ from datetime import datetime
 import base64
 import html
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
-from utils.audio_process import process_input
+from utils.audio_process import process_input, YouTubeDownloadError
 from core.transcriber import transcribe_all
 from core.summarizer import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
@@ -342,9 +344,10 @@ div:has(> .st-key-account), .st-key-account { margin-top: auto; }
 .hero-title.center { background-image: linear-gradient(180deg, #fff 0%, var(--accent-glow) 100%); }
 .st-key-input_card { max-width: 660px; margin: 2rem auto 0; background: #0c0c14;
     border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; }
-.st-key-input_card button { background: #7c3aed !important; }
+.st-key-input_card .stButton button { background: #7c3aed !important; }
 [data-testid="stSidebar"]:not([aria-expanded="false"]) { width: 260px !important; min-width: 260px !important; max-width: 260px !important; }
-.st-key-input_card button { border: 0 !important; color: #fff !important; padding: .5rem !important; white-space: nowrap; }
+.st-key-input_card [data-testid="stFileUploaderDropzone"] { background: var(--surface-2) !important; border: 1px dashed var(--border) !important; }
+.st-key-input_card .stButton button { border: 0 !important; color: #fff !important; padding: .5rem !important; white-space: nowrap; }
 .st-key-input_card input, .st-key-input_card [data-testid="stSelectbox"] * { color: var(--text) !important; }
 .st-key-input_card input::placeholder { color: var(--text-muted) !important; }
 .step-time { margin-left: auto; color: var(--text-muted); }
@@ -459,6 +462,8 @@ def reset_view(result=None):
 def new_session():
     reset_view()
     st.session_state.pop("source", None)
+    # a new key is the reliable way to empty a file uploader
+    st.session_state.upload_key = st.session_state.get("upload_key", 0) + 1
 
 def delete_session(session_id):
     current = st.session_state.result
@@ -511,8 +516,20 @@ st.markdown('<div class="hero-sub center">Transcribe · Summarise · Chat with y
 
 with st.container(key="input_card"):
     st.markdown('<div class="center"><span class="badge badge-purple">Input</span></div>', unsafe_allow_html=True)
-    in_url, in_lang, in_btn = st.columns([3.2, 1.2, 1], vertical_alignment="bottom")
-    source = in_url.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
+    mode = st.radio("Input type", ["Upload file", "YouTube URL / File Path"],
+                    horizontal=True, label_visibility="collapsed", key="input_mode")
+    uploaded, source = None, ""
+    if mode == "Upload file":
+        uploaded = st.file_uploader(
+            "Audio or video file",
+            type=["mp3", "wav", "m4a", "aac", "ogg", "flac", "mp4", "mov", "mkv", "webm"],
+            key=f"upload_{st.session_state.get('upload_key', 0)}",
+        )
+    else:
+        source = st.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
+        st.caption("YouTube may block the hosted app. If it does, upload the file instead.")
+
+    in_lang, in_btn = st.columns([3, 1], vertical_alignment="bottom")
     language = in_lang.selectbox("Language", ["english", "hinglish"])
     run_btn = in_btn.button("⚡ Analyse", type="primary", use_container_width=True)
 
@@ -522,8 +539,8 @@ st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
 if run_btn:
-    if not source.strip():
-        st.error("Please enter a YouTube URL or file path.")
+    if uploaded is None and not source.strip():
+        st.error("Please upload a file, or enter a YouTube URL or file path.")
     else:
         st.session_state.pipeline_done = False
         st.session_state.processing = True
@@ -551,12 +568,25 @@ if run_btn:
                 st.info("⚙️ Pipeline running — live status is shown above. This process can take few to several minutes. Please be patient.")
 
             update_step("audio", "active")
-            chunks = process_input(source)
-            update_step("audio", "done")
+            temp_path, chunks = None, []
+            try:
+                if uploaded is not None:
+                    suffix = Path(uploaded.name).suffix
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                        temp_path = tmp.name
+                        tmp.write(uploaded.getbuffer())
+                chunks = process_input(temp_path or source)
+                update_step("audio", "done")
 
-            update_step("transcript", "active")
-            transcript = transcribe_all(chunks, language)
-            update_step("transcript", "done")
+                update_step("transcript", "active")
+                transcript = transcribe_all(chunks, language)
+                update_step("transcript", "done")
+            finally:
+                if temp_path:
+                    Path(temp_path).unlink(missing_ok=True)
+                # remove only the per-request folder made by audio_process
+                if chunks and Path(chunks[0]).parent.name.startswith("job_"):
+                    shutil.rmtree(Path(chunks[0]).parent, ignore_errors=True)
 
             update_step("title", "active")
             title = generate_title(transcript)
@@ -596,6 +626,14 @@ if run_btn:
             time.sleep(0.5)
             progress_placeholder.empty()
             st.rerun()
+
+        except YouTubeDownloadError as e:
+            print(e)  # full details stay in the server log
+            st.session_state.processing = False
+            update_step("audio", "error")
+            progress_placeholder.warning(
+                "YouTube blocked this download. Switch to **Upload file** and add the audio or video instead."
+            )
 
         except Exception as e:
             st.session_state.processing = False
@@ -695,7 +733,7 @@ else:
             Ready to Analyse
         </div>
         <div style="color:var(--text-muted);font-size:0.85rem;max-width:380px;line-height:1.7">
-            Paste a YouTube URL or local file path above, choose your language, and hit <strong>Analyse</strong> to get started.
+            Upload a file or paste a YouTube URL above, choose your language, and hit <strong>Analyse</strong> to get started.
         </div>
         <div style="margin-top:2rem;display:flex;gap:1rem;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-purple">Transcription</span>
