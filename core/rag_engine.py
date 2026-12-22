@@ -5,7 +5,9 @@ from core.llm import get_llm as _get_shared_llm, invoke_with_retry
 from core.vector_store import build_vector_store, load_vector_store, get_retriever
 
 def get_llm():
-    return _get_shared_llm(temperature=0.3)
+    return _get_shared_llm(
+        temperature=0.3, model="openai/gpt-oss-120b"
+    )
 
 def format_docs(docs):
     return "\n\n".join([doc.page_content for doc in docs])
