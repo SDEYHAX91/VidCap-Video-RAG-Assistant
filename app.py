@@ -5,7 +5,6 @@ from datetime import datetime
 import base64
 import html
 import re
-import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 from login import require_login
@@ -366,7 +365,6 @@ for key, default in {
     "pipeline_steps": {},
     "step_times": {},
     "history": [],
-    "upload_key": 0,
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
@@ -465,7 +463,6 @@ def reset_view(result=None):
 def new_session():
     reset_view()
     st.session_state.pop("source", None)
-    st.session_state.upload_key += 1  # empties the file uploader
 
 def delete_session(session_id):
     try:
@@ -545,8 +542,6 @@ with st.container(key="input_card"):
     source = in_url.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
     language = in_lang.selectbox("Language", ["english", "hinglish"])
     run_btn = in_btn.button("⚡ Analyse", type="primary", use_container_width=True)
-    uploaded = st.file_uploader("Or upload a video", type=["mp4", "mov", "mkv", "avi", "webm"],
-                                key=f"upload_{st.session_state.upload_key}")
 
 status_placeholder = st.empty()
 render_status(status_placeholder)
@@ -554,8 +549,8 @@ st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
 if run_btn:
-    if uploaded is None and not source.strip():
-        st.error("Please enter a YouTube URL or file path, or upload a video.")
+    if not source.strip():
+        st.error("Please enter a YouTube URL or file path.")
     else:
         st.session_state.pipeline_done = False
         st.session_state.processing = True
@@ -582,21 +577,13 @@ if run_btn:
             with progress_placeholder.container():
                 st.info("⚙️ Pipeline running — live status is shown above. This process can take few to several minutes. Please be patient.")
 
-            # The temporary folder holds the upload until transcription finishes
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                input_source = source.strip()
-                if uploaded is not None:  # an uploaded file takes priority over the text box
-                    video_path = Path(tmp_dir) / f"upload{Path(uploaded.name).suffix.lower()}"
-                    video_path.write_bytes(uploaded.getbuffer())
-                    input_source = str(video_path)
+            update_step("audio", "active")
+            chunks = process_input(source)
+            update_step("audio", "done")
 
-                update_step("audio", "active")
-                chunks = process_input(input_source)
-                update_step("audio", "done")
-
-                update_step("transcript", "active")
-                transcript = transcribe_all(chunks, language)
-                update_step("transcript", "done")
+            update_step("transcript", "active")
+            transcript = transcribe_all(chunks, language)
+            update_step("transcript", "done")
 
             update_step("title", "active")
             title = generate_title(transcript)
@@ -735,7 +722,7 @@ else:
             Ready to Analyse
         </div>
         <div style="color:var(--text-muted);font-size:0.85rem;max-width:380px;line-height:1.7">
-            Paste a YouTube URL or file path, or upload a video, choose your language, and hit <strong>Analyse</strong> to get started.
+            Paste a YouTube URL or local file path above, choose your language, and hit <strong>Analyse</strong> to get started.
         </div>
         <div style="margin-top:2rem;display:flex;gap:1rem;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-purple">Transcription</span>
