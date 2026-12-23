@@ -27,6 +27,8 @@ def _sign_in(email: str, name: str) -> None:
 def require_login() -> dict:
     """Return the signed-in user, or show the login page and stop the app."""
     if "user" in st.session_state:
+        if st.session_state.pop("just_signed_up", False):
+            st.success("✅ You have signed up successfully! Your account is ready.")
         return st.session_state.user
 
     try:
@@ -70,6 +72,7 @@ def require_login() -> dict:
                     salt = os.urandom(16)
                     stored = f"{salt.hex()}${_hash(new_password, salt)}"
                     if create_user(new_email, name, stored):
+                        st.session_state.just_signed_up = True
                         _sign_in(new_email, name)
                     st.error("An account with this email already exists.")
 
