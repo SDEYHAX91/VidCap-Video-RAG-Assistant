@@ -5,11 +5,10 @@ from datetime import datetime
 import base64
 import html
 import re
-import shutil
-import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
-from utils.audio_process import process_input, YouTubeDownloadError
+from login import require_login
+from utils.audio_process import process_input
 from core.transcriber import transcribe_all
 from core.summarizer import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
@@ -344,15 +343,16 @@ div:has(> .st-key-account), .st-key-account { margin-top: auto; }
 .hero-title.center { background-image: linear-gradient(180deg, #fff 0%, var(--accent-glow) 100%); }
 .st-key-input_card { max-width: 660px; margin: 2rem auto 0; background: #0c0c14;
     border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; }
-.st-key-input_card .stButton button { background: #7c3aed !important; }
+.st-key-input_card button { background: #7c3aed !important; }
 [data-testid="stSidebar"]:not([aria-expanded="false"]) { width: 260px !important; min-width: 260px !important; max-width: 260px !important; }
-.st-key-input_card [data-testid="stFileUploaderDropzone"] { background: var(--surface-2) !important; border: 1px dashed var(--border) !important; }
-.st-key-input_card .stButton button { border: 0 !important; color: #fff !important; padding: .5rem !important; white-space: nowrap; }
+.st-key-input_card button { border: 0 !important; color: #fff !important; padding: .5rem !important; white-space: nowrap; }
 .st-key-input_card input, .st-key-input_card [data-testid="stSelectbox"] * { color: var(--text) !important; }
 .st-key-input_card input::placeholder { color: var(--text-muted) !important; }
 .step-time { margin-left: auto; color: var(--text-muted); }
 [class*="st-key-section_"] { background: var(--surface); font-size: 0.85rem; }
 [class*="st-key-section_"] li, [class*="st-key-section_"] p { font-size: 0.85rem; }
+div[role="dialog"] { background: var(--surface) !important; border: 1px solid var(--border); }
+[data-testid="stForm"] { border-color: var(--border) !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -441,7 +441,8 @@ def render_status(placeholder):
             st.caption(f"⏱️ Total time: {format_time(total)}")
 
 # ─── Sidebar ────────────────────────────────────────────────────────────────────
-USER_NAME, USER_EMAIL = "Sourjyabrata Dey", "sourjya.dey2004@gmail.com"  # hardcoded: no login system yet
+user = require_login()  # stops here until the user signs in
+USER_NAME, USER_EMAIL = user["name"], user["email"]
 try:
     initialize_database()
     if not st.session_state.get("history_loaded"):
@@ -462,26 +463,46 @@ def reset_view(result=None):
 def new_session():
     reset_view()
     st.session_state.pop("source", None)
-    # a new key is the reliable way to empty a file uploader
-    st.session_state.upload_key = st.session_state.get("upload_key", 0) + 1
 
 def delete_session(session_id):
-    current = st.session_state.result
-    st.session_state.history = [h for h in st.session_state.history if h["id"] != session_id]
     try:
         delete_turso_session(USER_EMAIL, session_id)
     except Exception as exc:
         st.error(f"Could not delete the session from Turso: {exc}")
+        return
+    current = st.session_state.result
+    st.session_state.history = [h for h in st.session_state.history if h["id"] != session_id]
     if current and current["id"] == session_id:
         reset_view()
+    st.rerun()
 
 def clear_history():
-    st.session_state.history = []
     try:
         clear_turso_sessions(USER_EMAIL)
     except Exception as exc:
         st.error(f"Could not clear Turso history: {exc}")
+        return
+    st.session_state.history = []
     reset_view()
+    st.rerun()
+
+@st.dialog("Delete session?")
+def confirm_delete(session_id, title):
+    st.write(f"**{title}** will be permanently deleted.")
+    cancel_col, ok_col = st.columns(2)
+    if cancel_col.button("Cancel", use_container_width=True):
+        st.rerun()
+    if ok_col.button("Delete", type="primary", key="confirm_delete", use_container_width=True):
+        delete_session(session_id)
+
+@st.dialog("Clear all history?")
+def confirm_clear():
+    st.write("All your saved sessions will be permanently deleted.")
+    cancel_col, ok_col = st.columns(2)
+    if cancel_col.button("Cancel", use_container_width=True):
+        st.rerun()
+    if ok_col.button("Delete all", type="primary", key="confirm_clear", use_container_width=True):
+        clear_history()
 
 def log_out():
     st.session_state.clear()
@@ -500,14 +521,15 @@ with st.sidebar:
         meta = f"{h['created']:%d %b, %H:%M} · {len(h['transcript'].split()):,} words"
         open_col.button(f"**{title}**\n\n{meta}", key=f"hist_{h['id']}", help=title,
                         on_click=reset_view, args=(h,), use_container_width=True)
-        delete_col.button("✕", key=f"del_{h['id']}", help="Delete session",
-                          on_click=delete_session, args=(h["id"],))
+        if delete_col.button("✕", key=f"del_{h['id']}", help="Delete session"):
+            confirm_delete(h["id"], title)
 
     if st.session_state.history:
-        st.button("Clear all history", key="clear_history", on_click=clear_history)
+        if st.button("Clear all history", key="clear_history"):
+            confirm_clear()
 
     with st.container(key="account"):
-        st.markdown(f'<div class="side-head">ACCOUNT</div><div class="user-card"><b>{USER_NAME}</b><span>{USER_EMAIL}</span></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="side-head">ACCOUNT</div><div class="user-card"><b>{html.escape(USER_NAME)}</b><span>{html.escape(USER_EMAIL)}</span></div>', unsafe_allow_html=True)
         st.button("Log out", key="logout", icon=":material/logout:", on_click=log_out, use_container_width=True)
 
 # ─── Main Area ──────────────────────────────────────────────────────────────────
@@ -516,20 +538,8 @@ st.markdown('<div class="hero-sub center">Transcribe · Summarise · Chat with y
 
 with st.container(key="input_card"):
     st.markdown('<div class="center"><span class="badge badge-purple">Input</span></div>', unsafe_allow_html=True)
-    mode = st.radio("Input type", ["Upload file", "YouTube URL / File Path"],
-                    horizontal=True, label_visibility="collapsed", key="input_mode")
-    uploaded, source = None, ""
-    if mode == "Upload file":
-        uploaded = st.file_uploader(
-            "Audio or video file",
-            type=["mp3", "wav", "m4a", "aac", "ogg", "flac", "mp4", "mov", "mkv", "webm"],
-            key=f"upload_{st.session_state.get('upload_key', 0)}",
-        )
-    else:
-        source = st.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
-        st.caption("YouTube may block the hosted app. If it does, upload the file instead.")
-
-    in_lang, in_btn = st.columns([3, 1], vertical_alignment="bottom")
+    in_url, in_lang, in_btn = st.columns([3.2, 1.2, 1], vertical_alignment="bottom")
+    source = in_url.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
     language = in_lang.selectbox("Language", ["english", "hinglish"])
     run_btn = in_btn.button("⚡ Analyse", type="primary", use_container_width=True)
 
@@ -539,8 +549,8 @@ st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
 if run_btn:
-    if uploaded is None and not source.strip():
-        st.error("Please upload a file, or enter a YouTube URL or file path.")
+    if not source.strip():
+        st.error("Please enter a YouTube URL or file path.")
     else:
         st.session_state.pipeline_done = False
         st.session_state.processing = True
@@ -568,25 +578,12 @@ if run_btn:
                 st.info("⚙️ Pipeline running — live status is shown above. This process can take few to several minutes. Please be patient.")
 
             update_step("audio", "active")
-            temp_path, chunks = None, []
-            try:
-                if uploaded is not None:
-                    suffix = Path(uploaded.name).suffix
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                        temp_path = tmp.name
-                        tmp.write(uploaded.getbuffer())
-                chunks = process_input(temp_path or source)
-                update_step("audio", "done")
+            chunks = process_input(source)
+            update_step("audio", "done")
 
-                update_step("transcript", "active")
-                transcript = transcribe_all(chunks, language)
-                update_step("transcript", "done")
-            finally:
-                if temp_path:
-                    Path(temp_path).unlink(missing_ok=True)
-                # remove only the per-request folder made by audio_process
-                if chunks and Path(chunks[0]).parent.name.startswith("job_"):
-                    shutil.rmtree(Path(chunks[0]).parent, ignore_errors=True)
+            update_step("transcript", "active")
+            transcript = transcribe_all(chunks, language)
+            update_step("transcript", "done")
 
             update_step("title", "active")
             title = generate_title(transcript)
@@ -626,14 +623,6 @@ if run_btn:
             time.sleep(0.5)
             progress_placeholder.empty()
             st.rerun()
-
-        except YouTubeDownloadError as e:
-            print(e)  # full details stay in the server log
-            st.session_state.processing = False
-            update_step("audio", "error")
-            progress_placeholder.warning(
-                "YouTube blocked this download. Switch to **Upload file** and add the audio or video instead."
-            )
 
         except Exception as e:
             st.session_state.processing = False
@@ -733,7 +722,7 @@ else:
             Ready to Analyse
         </div>
         <div style="color:var(--text-muted);font-size:0.85rem;max-width:380px;line-height:1.7">
-            Upload a file or paste a YouTube URL above, choose your language, and hit <strong>Analyse</strong> to get started.
+            Paste a YouTube URL or local file path above, choose your language, and hit <strong>Analyse</strong> to get started.
         </div>
         <div style="margin-top:2rem;display:flex;gap:1rem;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-purple">Transcription</span>
