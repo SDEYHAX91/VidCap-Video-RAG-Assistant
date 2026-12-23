@@ -6,7 +6,7 @@ VidCap turns a video or meeting recording into a transcript, summary, key decisi
 
 ## Features
 
-- Accepts a YouTube URL or a media file path accessible to the app.
+- Accepts a media file path accessible to the app.
 - Extracts audio, converts it to mono 16 kHz WAV, and splits long recordings into chunks.
 - Transcribes English audio and translates Hinglish audio to English with Groq Whisper models.
 - Creates a meeting title and extracts a summary, decisions, action items, and open questions.
