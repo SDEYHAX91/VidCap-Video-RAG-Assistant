@@ -5,6 +5,7 @@ from datetime import datetime
 import base64
 import html
 import re
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 from login import require_login
@@ -365,6 +366,7 @@ for key, default in {
     "pipeline_steps": {},
     "step_times": {},
     "history": [],
+    "upload_key": 0,
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
@@ -462,7 +464,7 @@ def reset_view(result=None):
 
 def new_session():
     reset_view()
-    st.session_state.pop("source", None)
+    st.session_state.upload_key += 1  # empties the file uploader
 
 def delete_session(session_id):
     try:
@@ -504,8 +506,15 @@ def confirm_clear():
     if ok_col.button("Delete all", type="primary", key="confirm_clear", use_container_width=True):
         clear_history()
 
-def log_out():
-    st.session_state.clear()
+@st.dialog("Log out?")
+def confirm_logout():
+    st.write("Are you sure you want to log out?")
+    cancel_col, ok_col = st.columns(2)
+    if cancel_col.button("Cancel", use_container_width=True):
+        st.rerun()
+    if ok_col.button("Log out", type="primary", key="confirm_logout", use_container_width=True):
+        st.session_state.clear()
+        st.rerun()
 
 with st.sidebar:
     st.markdown(f'<div class="logo"><img src="data:image/png;base64,{LOGO_B64}" alt="VidCap - Video RAG Assistant logo"></div>', unsafe_allow_html=True)
@@ -530,7 +539,8 @@ with st.sidebar:
 
     with st.container(key="account"):
         st.markdown(f'<div class="side-head">ACCOUNT</div><div class="user-card"><b>{html.escape(USER_NAME)}</b><span>{html.escape(USER_EMAIL)}</span></div>', unsafe_allow_html=True)
-        st.button("Log out", key="logout", icon=":material/logout:", on_click=log_out, use_container_width=True)
+        if st.button("Log out", key="logout", icon=":material/logout:", use_container_width=True):
+            confirm_logout()
 
 # ─── Main Area ──────────────────────────────────────────────────────────────────
 st.markdown('<div class="hero-title center">VidCap - Video RAG Assistant</div>', unsafe_allow_html=True)
@@ -538,8 +548,9 @@ st.markdown('<div class="hero-sub center">Transcribe · Summarise · Chat with y
 
 with st.container(key="input_card"):
     st.markdown('<div class="center"><span class="badge badge-purple">Input</span></div>', unsafe_allow_html=True)
-    in_url, in_lang, in_btn = st.columns([3.2, 1.2, 1], vertical_alignment="bottom")
-    source = in_url.text_input("YouTube URL or File Path", placeholder="https://youtube.com/watch", key="source")
+    uploaded = st.file_uploader("Upload a video", type=["mp4", "mov", "mkv", "avi", "webm"],
+                                key=f"upload_{st.session_state.upload_key}")
+    in_lang, in_btn = st.columns([2, 1], vertical_alignment="bottom")
     language = in_lang.selectbox("Language", ["english", "hinglish"])
     run_btn = in_btn.button("⚡ Analyse", type="primary", use_container_width=True)
 
@@ -549,8 +560,8 @@ st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
 if run_btn:
-    if not source.strip():
-        st.error("Please enter a YouTube URL or file path.")
+    if uploaded is None:
+        st.error("Please upload a video.")
     else:
         st.session_state.pipeline_done = False
         st.session_state.processing = True
@@ -577,13 +588,18 @@ if run_btn:
             with progress_placeholder.container():
                 st.info("⚙️ Pipeline running — live status is shown above. This process can take few to several minutes. Please be patient.")
 
-            update_step("audio", "active")
-            chunks = process_input(source)
-            update_step("audio", "done")
+            # The temporary folder holds the video until transcription finishes
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                video_path = Path(tmp_dir) / f"upload{Path(uploaded.name).suffix.lower()}"
+                video_path.write_bytes(uploaded.getbuffer())
 
-            update_step("transcript", "active")
-            transcript = transcribe_all(chunks, language)
-            update_step("transcript", "done")
+                update_step("audio", "active")
+                chunks = process_input(str(video_path))
+                update_step("audio", "done")
+
+                update_step("transcript", "active")
+                transcript = transcribe_all(chunks, language)
+                update_step("transcript", "done")
 
             update_step("title", "active")
             title = generate_title(transcript)
@@ -722,7 +738,7 @@ else:
             Ready to Analyse
         </div>
         <div style="color:var(--text-muted);font-size:0.85rem;max-width:380px;line-height:1.7">
-            Paste a YouTube URL or local file path above, choose your language, and hit <strong>Analyse</strong> to get started.
+            Upload a video above, choose your language, and hit <strong>Analyse</strong> to get started.
         </div>
         <div style="margin-top:2rem;display:flex;gap:1rem;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-purple">Transcription</span>
